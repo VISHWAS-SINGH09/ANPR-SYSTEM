@@ -1,0 +1,135 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: recognition-service
+  namespace: anpr-system
+  labels:
+    app: recognition-service
+    component: recognition
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: recognition-service
+  template:
+    metadata:
+      labels:
+        app: recognition-service
+        component: recognition
+    spec:
+      containers:
+      - name: recognition-service
+        image: anpr/recognition-service:latest
+        ports:
+        - containerPort: 5002
+          name: http
+        env:
+        - name: FLASK_ENV
+          value: "production"
+        - name: PORT
+          value: "5002"
+        envFrom:
+        - configMapRef:
+            name: anpr-config
+        - secretRef:
+            name: anpr-secrets
+        resources:
+          requests:
+            memory: "512Mi"
+            cpu: "500m"
+          limits:
+            memory: "1Gi"
+            cpu: "1000m"
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: 5002
+          initialDelaySeconds: 60
+          periodSeconds: 15
+          timeoutSeconds: 10
+          failureThreshold: 3
+        readinessProbe:
+          httpGet:
+            path: /ready
+            port: 5002
+          initialDelaySeconds: 30
+          periodSeconds: 10
+          timeoutSeconds: 5
+          failureThreshold: 3
+        securityContext:
+          runAsNonRoot: true
+          runAsUser: 1000
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+        volumeMounts:
+        - name: tmp
+          mountPath: /tmp
+        - name: models
+          mountPath: /app/models
+          readOnly: true
+        - name: temp-processing
+          mountPath: /app/temp
+        - name: logs
+          mountPath: /app/logs
+      volumes:
+      - name: tmp
+        emptyDir: {}
+      - name: models
+        persistentVolumeClaim:
+          claimName: anpr-models-pvc
+      - name: temp-processing
+        emptyDir:
+          sizeLimit: 512Mi
+      - name: logs
+        emptyDir: {}
+      securityContext:
+        fsGroup: 1000
+      serviceAccountName: anpr-service-account
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: recognition-service
+  namespace: anpr-system
+  labels:
+    app: recognition-service
+spec:
+  type: ClusterIP
+  ports:
+  - port: 5002
+    targetPort: 5002
+    protocol: TCP
+    name: http
+  selector:
+    app: recognition-service
+
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: recognition-service-hpa
+  namespace: anpr-system
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: recognition-service
+  minReplicas: 2
+  maxReplicas: 5
+  metrics:
+  - type: Resource
+    resource:
+      name: cpu
+      target:
+        type: Utilization
+        averageUtilization: 75
+  - type: Resource
+    resource:
+      name: memory
+      target:
+        type: Utilization
+        averageUtilization: 80

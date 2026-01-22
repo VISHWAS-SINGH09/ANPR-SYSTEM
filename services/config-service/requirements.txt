@@ -1,0 +1,14 @@
+flask==2.3.3
+flask-cors==4.0.0
+pydantic==2.4.2
+cryptography==41.0.7
+pyyaml==6.0.1
+python-dotenv==1.0.0
+watchdog==3.0.0
+redis==5.0.1
+requests==2.31.0
+jsonschema==4.19.2
+hvac==1.2.1
+kubernetes==28.1.0
+prometheus-client==0.18.0
+structlog==23.2.0

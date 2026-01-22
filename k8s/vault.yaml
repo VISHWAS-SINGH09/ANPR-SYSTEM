@@ -1,0 +1,249 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: vault
+  namespace: anpr-system
+  labels:
+    app: vault
+    component: security
+spec:
+  serviceName: vault-service
+  replicas: 1
+  selector:
+    matchLabels:
+      app: vault
+  template:
+    metadata:
+      labels:
+        app: vault
+        component: security
+    spec:
+      containers:
+      - name: vault
+        image: vault:1.15
+        ports:
+        - containerPort: 8200
+          name: http
+        - containerPort: 8201
+          name: cluster
+        env:
+        - name: VAULT_ADDR
+          value: "http://127.0.0.1:8200"
+        - name: VAULT_API_ADDR
+          value: "http://vault-service:8200"
+        - name: VAULT_CLUSTER_ADDR
+          value: "http://vault-service:8201"
+        - name: VAULT_LOG_LEVEL
+          value: "info"
+        args:
+        - "vault"
+        - "server"
+        - "-config=/vault/config/vault.hcl"
+        resources:
+          requests:
+            memory: "256Mi"
+            cpu: "250m"
+          limits:
+            memory: "512Mi"
+            cpu: "500m"
+        livenessProbe:
+          httpGet:
+            path: /v1/sys/health?standbyok=true
+            port: 8200
+          initialDelaySeconds: 30
+          periodSeconds: 10
+          timeoutSeconds: 5
+          failureThreshold: 3
+        readinessProbe:
+          httpGet:
+            path: /v1/sys/health?standbyok=true
+            port: 8200
+          initialDelaySeconds: 5
+          periodSeconds: 5
+          timeoutSeconds: 3
+          failureThreshold: 3
+        securityContext:
+          runAsNonRoot: true
+          runAsUser: 100
+          runAsGroup: 1000
+          allowPrivilegeEscalation: false
+          capabilities:
+            add:
+            - IPC_LOCK
+            drop:
+            - ALL
+        volumeMounts:
+        - name: vault-config
+          mountPath: /vault/config
+          readOnly: true
+        - name: vault-storage
+          mountPath: /vault/data
+        - name: vault-logs
+          mountPath: /vault/logs
+      volumes:
+      - name: vault-config
+        configMap:
+          name: vault-config
+      - name: vault-logs
+        emptyDir: {}
+      securityContext:
+        fsGroup: 1000
+      serviceAccountName: anpr-service-account
+  volumeClaimTemplates:
+  - metadata:
+      name: vault-storage
+    spec:
+      accessModes: ["ReadWriteOnce"]
+      storageClassName: "fast-ssd"
+      resources:
+        requests:
+          storage: 10Gi
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: vault-service
+  namespace: anpr-system
+  labels:
+    app: vault
+spec:
+  type: ClusterIP
+  ports:
+  - port: 8200
+    targetPort: 8200
+    protocol: TCP
+    name: http
+  - port: 8201
+    targetPort: 8201
+    protocol: TCP
+    name: cluster
+  selector:
+    app: vault
+
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: vault-config
+  namespace: anpr-system
+data:
+  vault.hcl: |
+    # Vault configuration for ANPR system
+    
+    # Storage backend
+    storage "file" {
+      path = "/vault/data"
+    }
+    
+    # Listener configuration
+    listener "tcp" {
+      address = "0.0.0.0:8200"
+      tls_disable = true
+    }
+    
+    # API configuration
+    api_addr = "http://vault-service:8200"
+    cluster_addr = "http://vault-service:8201"
+    
+    # UI configuration
+    ui = true
+    
+    # Logging
+    log_level = "info"
+    log_format = "json"
+    
+    # Disable mlock for containers
+    disable_mlock = true
+    
+    # Default lease TTL
+    default_lease_ttl = "168h"
+    max_lease_ttl = "720h"
+    
+    # Plugin directory
+    plugin_directory = "/vault/plugins"
+
+---
+# Vault initialization job
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: vault-init
+  namespace: anpr-system
+  labels:
+    app: vault-init
+spec:
+  template:
+    spec:
+      restartPolicy: OnFailure
+      containers:
+      - name: vault-init
+        image: vault:1.15
+        env:
+        - name: VAULT_ADDR
+          value: "http://vault-service:8200"
+        command:
+        - /bin/sh
+        - -c
+        - |
+          # Wait for Vault to be ready
+          until vault status; do
+            echo "Waiting for Vault to be ready..."
+            sleep 5
+          done
+          
+          # Initialize Vault if not already initialized
+          if ! vault status | grep -q "Initialized.*true"; then
+            echo "Initializing Vault..."
+            vault operator init -key-shares=5 -key-threshold=3 > /tmp/vault-keys.txt
+            
+            # Extract unseal keys and root token
+            UNSEAL_KEY_1=$(grep 'Unseal Key 1:' /tmp/vault-keys.txt | awk '{print $4}')
+            UNSEAL_KEY_2=$(grep 'Unseal Key 2:' /tmp/vault-keys.txt | awk '{print $4}')
+            UNSEAL_KEY_3=$(grep 'Unseal Key 3:' /tmp/vault-keys.txt | awk '{print $4}')
+            ROOT_TOKEN=$(grep 'Initial Root Token:' /tmp/vault-keys.txt | awk '{print $4}')
+            
+            # Unseal Vault
+            vault operator unseal $UNSEAL_KEY_1
+            vault operator unseal $UNSEAL_KEY_2
+            vault operator unseal $UNSEAL_KEY_3
+            
+            # Login with root token
+            vault auth $ROOT_TOKEN
+            
+            # Enable KV secrets engine
+            vault secrets enable -path=anpr kv-v2
+            
+            # Create policies for ANPR services
+            vault policy write anpr-encryption - <<EOF
+          path "anpr/data/encryption/*" {
+            capabilities = ["create", "read", "update", "delete", "list"]
+          }
+          EOF
+            
+            vault policy write anpr-auth - <<EOF
+          path "anpr/data/auth/*" {
+            capabilities = ["create", "read", "update", "delete", "list"]
+          }
+          EOF
+            
+            # Enable AppRole auth method
+            vault auth enable approle
+            
+            # Create AppRole for encryption service
+            vault write auth/approle/role/encryption-service \
+              token_policies="anpr-encryption" \
+              token_ttl=1h \
+              token_max_ttl=4h
+            
+            # Create AppRole for auth service
+            vault write auth/approle/role/auth-service \
+              token_policies="anpr-auth" \
+              token_ttl=1h \
+              token_max_ttl=4h
+            
+            echo "Vault initialization completed"
+          else
+            echo "Vault is already initialized"
+          fi
+      serviceAccountName: anpr-service-account
