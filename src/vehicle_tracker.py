@@ -19,6 +19,9 @@ class VehicleRecord:
     plate_number: str
     entry_time: datetime
     exit_time: Optional[datetime] = None
+    confidence: float = 0.0
+    vehicle_type: str = "Unknown"
+    plate_color: str = "unknown"
     
     def to_dict(self) -> dict:
         """Convert to dictionary for Excel."""
@@ -38,7 +41,10 @@ class VehicleRecord:
             'entry_time': self.entry_time.strftime('%H:%M:%S'),
             'exit_time': self.exit_time.strftime('%H:%M:%S') if self.exit_time else '',
             'duration': duration,
-            'date': self.entry_time.strftime('%Y-%m-%d')
+            'date': self.entry_time.strftime('%Y-%m-%d'),
+            'confidence': f"{self.confidence * 100:.0f}%",
+            'vehicle_type': self.vehicle_type,
+            'plate_color': self.plate_color.capitalize()
         }
 
 
@@ -80,9 +86,16 @@ class VehicleTracker:
         
         logger.info(f"VehicleTracker initialized (exit_threshold={exit_threshold_minutes}min)")
     
-    def process_detection(self, plate_number: str) -> Tuple[str, Optional[VehicleRecord]]:
+    def process_detection(self, plate_number: str, confidence: float = 0.0,
+                          vehicle_type: str = "Unknown", plate_color: str = "unknown") -> Tuple[str, Optional[VehicleRecord]]:
         """
         Process a plate detection.
+        
+        Args:
+            plate_number: Detected plate number
+            confidence: OCR confidence score (0.0 to 1.0)
+            vehicle_type: Vehicle classification (Private, Commercial, Electric, Defense/Govt)
+            plate_color: Detected plate color (white, yellow, green, black)
         
         Returns:
             Tuple of (event_type, record)
@@ -124,12 +137,15 @@ class VehicleTracker:
             # NEW ENTRY - vehicle not seen before or returned after exit
             record = VehicleRecord(
                 plate_number=plate_number,
-                entry_time=now
+                entry_time=now,
+                confidence=confidence,
+                vehicle_type=vehicle_type,
+                plate_color=plate_color
             )
             self.inside[plate_number] = record
             self.total_entries += 1
             
-            logger.info(f"Vehicle ENTRY: {plate_number}")
+            logger.info(f"Vehicle ENTRY: {plate_number} ({vehicle_type})")
             return 'entry', record
     
     def force_entry(self, plate_number: str) -> VehicleRecord:

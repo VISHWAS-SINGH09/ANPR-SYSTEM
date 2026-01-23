@@ -21,7 +21,7 @@ class ExcelDataManager:
     def __init__(self, file_path: str = "vehicle_log.xlsx"):
         """Initialize the data manager."""
         self.file_path = Path(file_path)
-        self.headers = ['Plate Number', 'Entry Time', 'Exit Time', 'Duration', 'Event', 'Date']
+        self.headers = ['Plate Number', 'Entry Time', 'Exit Time', 'Duration', 'Event', 'Date', 'Confidence', 'Vehicle Type', 'Plate Color']
         self._ensure_file_exists()
     
     def _ensure_file_exists(self):
@@ -55,6 +55,9 @@ class ExcelDataManager:
                 ws.column_dimensions['D'].width = 12
                 ws.column_dimensions['E'].width = 10
                 ws.column_dimensions['F'].width = 12
+                ws.column_dimensions['G'].width = 12
+                ws.column_dimensions['H'].width = 14
+                ws.column_dimensions['I'].width = 12
                 
                 wb.save(self.file_path)
                 logger.info(f"Created Excel file: {self.file_path}")
@@ -118,6 +121,9 @@ class ExcelDataManager:
                 ws.column_dimensions['D'].width = 12
                 ws.column_dimensions['E'].width = 10
                 ws.column_dimensions['F'].width = 12
+                ws.column_dimensions['G'].width = 12
+                ws.column_dimensions['H'].width = 14
+                ws.column_dimensions['I'].width = 12
             
             # Find next row
             next_row = ws.max_row + 1
@@ -136,6 +142,9 @@ class ExcelDataManager:
             duration = record.get('duration', '')
             event = 'ENTRY' if not exit_time else 'EXIT'
             date = date_str
+            confidence = record.get('confidence', '-')
+            vehicle_type = record.get('vehicle_type', '-')
+            plate_color = record.get('plate_color', '-')
             
             ws.cell(row=next_row, column=1, value=plate)
             ws.cell(row=next_row, column=2, value=entry)
@@ -143,9 +152,12 @@ class ExcelDataManager:
             ws.cell(row=next_row, column=4, value=duration if duration else '-')
             ws.cell(row=next_row, column=5, value=event)
             ws.cell(row=next_row, column=6, value=date)
+            ws.cell(row=next_row, column=7, value=confidence)
+            ws.cell(row=next_row, column=8, value=vehicle_type)
+            ws.cell(row=next_row, column=9, value=plate_color)
             
             # Center align all cells
-            for col in range(1, 7):
+            for col in range(1, 10):
                 ws.cell(row=next_row, column=col).alignment = Alignment(horizontal='center')
             
             # Save
@@ -226,7 +238,10 @@ class ExcelDataManager:
                             'exit_time': str(ws.cell(row=row, column=3).value or ''),
                             'duration': str(ws.cell(row=row, column=4).value or ''),
                             'event': str(ws.cell(row=row, column=5).value or ''),
-                            'date': str(ws.cell(row=row, column=6).value or sheet_name)
+                            'date': str(ws.cell(row=row, column=6).value or sheet_name),
+                            'confidence': str(ws.cell(row=row, column=7).value or '-'),
+                            'vehicle_type': str(ws.cell(row=row, column=8).value or '-'),
+                            'plate_color': str(ws.cell(row=row, column=9).value or '-')
                         })
             
             return records
@@ -314,7 +329,7 @@ class ExcelDataManager:
             with open(output_path, 'w') as f:
                 f.write(','.join(self.headers) + '\n')
                 for r in records:
-                    line = f"{r.get('plate_number','')},{r.get('entry_time','')},{r.get('exit_time','')},{r.get('duration','')},{r.get('event','')},{r.get('date','')}\n"
+                    line = f"{r.get('plate_number','')},{r.get('entry_time','')},{r.get('exit_time','')},{r.get('duration','')},{r.get('event','')},{r.get('date','')},{r.get('confidence','-')},{r.get('vehicle_type','-')},{r.get('plate_color','-')}\n"
                     f.write(line)
             
             logger.info(f"Exported {len(records)} records to {output_path}")

@@ -295,28 +295,41 @@ def process_frame(frame, skip_ocr=False):
         
         text = ""
         if not skip_ocr and st.session_state.recognizer and plate_img.size > 0:
-            text, conf = st.session_state.recognizer.recognize(plate_img)
+            # Use recognize_with_metadata for full info including plate color
+            metadata = st.session_state.recognizer.recognize_with_metadata(plate_img)
+            text = metadata['plate_number']
+            conf = metadata['confidence']
+            vehicle_type = metadata['vehicle_type']
+            plate_color = metadata['plate_color']
             
             if text:  # Only valid Indian plates now
                 texts.append(text)
                 
-                # Process with tracker
-                event, record = st.session_state.tracker.process_detection(text)
+                # Process with tracker (pass metadata)
+                event, record = st.session_state.tracker.process_detection(
+                    text, 
+                    confidence=conf,
+                    vehicle_type=vehicle_type,
+                    plate_color=plate_color
+                )
                 
                 if event in ['entry', 'exit']:
                     results.append({
                         'plate': text,
                         'event': event,
                         'time': datetime.now().strftime('%H:%M:%S'),
-                        'confidence': conf
+                        'confidence': conf,
+                        'vehicle_type': vehicle_type,
+                        'plate_color': plate_color
                     })
                     
                     # Save to Excel on exit
                     if event == 'exit' and record:
                         st.session_state.data_manager.save_record(record.to_dict())
         
-        # Update detection with scaled bbox
+        # Update detection with scaled bbox and confidence for drawing
         det['bbox'] = (x, y, w, h)
+        det['confidence'] = conf if 'conf' in dir() else 0.0
     
     # Draw detections on original frame
     annotated = draw_detections(frame, detections, texts)
@@ -325,11 +338,12 @@ def process_frame(frame, skip_ocr=False):
 
 
 def draw_detections(image, detections, texts):
-    """Draw bounding boxes with styling."""
+    """Draw bounding boxes with styling and confidence."""
     annotated = image.copy()
     
     for i, det in enumerate(detections):
         x, y, w, h = det['bbox']
+        conf = det.get('confidence', 0.0)
         
         # Color based on recognition
         text = texts[i] if i < len(texts) else ""
@@ -338,11 +352,15 @@ def draw_detections(image, detections, texts):
         # Draw rectangle
         cv2.rectangle(annotated, (x, y), (x + w, y + h), color, 3)
         
-        # Draw label
+        # Draw label with confidence
         if text:
-            label = text
+            # Show plate number with confidence
+            if conf > 0:
+                label = f"{text} ({conf*100:.0f}%)"
+            else:
+                label = text
             font = cv2.FONT_HERSHEY_SIMPLEX
-            font_scale = 0.8
+            font_scale = 0.7
             thickness = 2
             (text_w, text_h), _ = cv2.getTextSize(label, font, font_scale, thickness)
             
@@ -519,9 +537,9 @@ def run_webcam_detection():
     with col_btn2:
         stop_btn = st.button("⏹️ Stop Camera", use_container_width=True)
     
-    # FPS control
+    # FPS control - higher = faster/less lag
     process_every_n = st.slider("Process every N frames (higher = faster, lower = more accurate)", 
-                                 1, 10, 3, help="Skip frames for better performance")
+                                 1, 15, 5, help="Skip frames for better performance")
     
     if start_btn:
         st.session_state.detection_running = True
@@ -537,7 +555,7 @@ def run_webcam_detection():
             st.session_state.detection_running = False
             return
         
-        # Set camera properties for performance
+        # Set camera properties for MAXIMUM performance
         cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
         cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
         cap.set(cv2.CAP_PROP_FPS, 30)
@@ -546,6 +564,7 @@ def run_webcam_detection():
         frame_count = 0
         fps_start = time.time()
         fps = 0
+        last_annotated = None  # Cache last processed frame
         
         try:
             while st.session_state.detection_running:
@@ -555,47 +574,47 @@ def run_webcam_detection():
                 
                 frame_count += 1
                 
-                # Calculate FPS
+                # Calculate FPS every 30 frames
                 if frame_count % 30 == 0:
                     fps = 30 / (time.time() - fps_start)
                     fps_start = time.time()
                 
-                # Process only every N frames
+                # Process only every N frames (OCR is expensive)
                 if frame_count % process_every_n == 0:
                     annotated, results = process_frame(frame)
+                    last_annotated = annotated  # Cache for reuse
                     
                     # Update detections
                     for r in results:
                         st.session_state.recent_detections.append(r)
                 else:
+                    # Use raw frame between processing (no overlay)
                     annotated = frame
                 
                 # Convert BGR to RGB for display
                 annotated_rgb = cv2.cvtColor(annotated, cv2.COLOR_BGR2RGB)
                 
-                # Display
+                # Display frame
                 video_placeholder.image(annotated_rgb, channels="RGB", use_container_width=True)
                 
-                # Update stats
-                stats = st.session_state.tracker.get_stats()
-                stats_placeholder.markdown(f"""
-                - **FPS:** {fps:.1f}
-                - **Inside:** {stats['currently_inside']}
-                - **Entries:** {stats['total_entries']}
-                - **Exits:** {stats['total_exits']}
-                """)
-                
-                # Update recent detections
-                if st.session_state.recent_detections:
-                    recent = st.session_state.recent_detections[-5:][::-1]
-                    det_html = ""
-                    for d in recent:
-                        color = "#00ff88" if d['event'] == 'entry' else "#ff6600"
-                        det_html += f"<div style='color:{color};'>• {d['plate']} ({d['event']})</div>"
-                    detections_placeholder.markdown(det_html, unsafe_allow_html=True)
-                
-                # Small delay to prevent UI freeze
-                time.sleep(0.01)
+                # Update stats LESS FREQUENTLY (every 15 frames to reduce lag)
+                if frame_count % 15 == 0:
+                    stats = st.session_state.tracker.get_stats()
+                    stats_placeholder.markdown(f"""
+                    - **FPS:** {fps:.1f}
+                    - **Inside:** {stats['currently_inside']}
+                    - **Entries:** {stats['total_entries']}
+                    - **Exits:** {stats['total_exits']}
+                    """)
+                    
+                    # Update recent detections display
+                    if st.session_state.recent_detections:
+                        recent = st.session_state.recent_detections[-5:][::-1]
+                        det_html = ""
+                        for d in recent:
+                            color = "#00ff88" if d['event'] == 'entry' else "#ff6600"
+                            det_html += f"<div style='color:{color};'>• {d['plate']} ({d['event']})</div>"
+                        detections_placeholder.markdown(det_html, unsafe_allow_html=True)
                 
         finally:
             cap.release()
@@ -707,26 +726,76 @@ def process_frame_and_save(frame):
         plate_img = frame[y:y+h, x:x+w]
         
         if st.session_state.recognizer and plate_img.size > 0:
-            text, conf = st.session_state.recognizer.recognize(plate_img)
+            # Use recognize_with_metadata for full info
+            metadata = st.session_state.recognizer.recognize_with_metadata(plate_img)
+            text = metadata['plate_number']
+            conf = metadata['confidence']
+            vehicle_type = metadata['vehicle_type']
+            plate_color = metadata['plate_color']
             
             if text:
                 texts.append(text)
                 
-                # Process with tracker
-                event, record = st.session_state.tracker.process_detection(text)
+                # Process with tracker (pass metadata)
+                event, record = st.session_state.tracker.process_detection(
+                    text,
+                    confidence=conf,
+                    vehicle_type=vehicle_type,
+                    plate_color=plate_color
+                )
                 
                 if event in ['entry', 'exit']:
                     results.append({
                         'plate': text,
                         'event': event,
                         'time': datetime.now().strftime('%H:%M:%S'),
-                        'confidence': conf
+                        'confidence': conf,
+                        'vehicle_type': vehicle_type,
+                        'plate_color': plate_color
                     })
                     
                     # SAVE TO EXCEL IMMEDIATELY (both entry and exit)
                     if record:
                         st.session_state.data_manager.save_record(record.to_dict())
                         st.session_state.recent_detections.append(results[-1])
+    
+    # FALLBACK: If no valid plates found, try OCR directly on FULL image
+    # This handles uploaded cropped plate images (just the plate, no car)
+    if not texts and st.session_state.recognizer:
+        metadata = st.session_state.recognizer.recognize_with_metadata(frame)
+        text = metadata['plate_number']
+        
+        if text:
+            texts.append(text)
+            conf = metadata['confidence']
+            vehicle_type = metadata['vehicle_type']
+            plate_color = metadata['plate_color']
+            
+            # Create a fake detection box covering the whole image
+            h, w = frame.shape[:2]
+            detections = [{'bbox': (0, 0, w, h), 'confidence': conf}]
+            
+            # Process with tracker
+            event, record = st.session_state.tracker.process_detection(
+                text,
+                confidence=conf,
+                vehicle_type=vehicle_type,
+                plate_color=plate_color
+            )
+            
+            if event in ['entry', 'exit']:
+                results.append({
+                    'plate': text,
+                    'event': event,
+                    'time': datetime.now().strftime('%H:%M:%S'),
+                    'confidence': conf,
+                    'vehicle_type': vehicle_type,
+                    'plate_color': plate_color
+                })
+                
+                if record:
+                    st.session_state.data_manager.save_record(record.to_dict())
+                    st.session_state.recent_detections.append(results[-1])
     
     # Draw detections
     annotated = draw_detections(frame, detections, texts)
@@ -909,7 +978,9 @@ def page_settings():
     st.subheader("⚠️ Danger Zone")
     
     if st.button("🗑️ Clear Today's Data", use_container_width=True):
-        st.session_state.tracker = None
+        # Reinitialize tracker instead of setting to None (prevents AttributeError)
+        from src.vehicle_tracker import VehicleTracker
+        st.session_state.tracker = VehicleTracker()
         st.session_state.recent_detections = []
         st.warning("Today's session data cleared. Excel log preserved.")
 
